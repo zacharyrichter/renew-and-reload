@@ -12,6 +12,10 @@ Run from a host that can reach every service. A host whose firewall rules stop i
 10.0.0.3:8443    node-b.example.net
 10.0.0.4:8443    node-c.example.net
 10.0.1.2:8443    backup.example.net
+10.0.0.6:443     proxy-a.example.net
+10.0.2.4:443     proxy-b.example.net
+10.0.2.5:443     proxy-c.example.net
+10.0.2.6:443     home.example.net
 ```
 
 ```bash
@@ -27,8 +31,12 @@ PASS  node-a.example.net           10.0.0.2:8443: 84 days left
 PASS  node-b.example.net           10.0.0.3:8443: 84 days left
 PASS  node-c.example.net           10.0.0.4:8443: 61 days left
 PASS  backup.example.net           10.0.1.2:8443: 84 days left
+PASS  proxy-a.example.net          10.0.0.6:443: 71 days left
+PASS  proxy-b.example.net          10.0.2.4:443: 71 days left
+PASS  proxy-c.example.net          10.0.2.5:443: 58 days left
+PASS  home.example.net             10.0.2.6:443: 66 days left
 
-6 passed, 0 failed
+10 passed, 0 failed
 ```
 
 The days differ between systems because each renews on its own schedule. The router's two lines are the same certificate, served by two services. They should show the same number. A different number on the second line means the DNS filter is still serving an older one.

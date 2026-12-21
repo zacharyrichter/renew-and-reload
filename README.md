@@ -1,91 +1,58 @@
-# trust-no-cache: access control for internet-facing services that can't have a login screen
+# renew-and-reload
 
-A small, hardened Debian VPS on the public internet. It runs a few self-hosted services, a DNS filter, a notification server, and a WireGuard tunnel that gives my devices a second way online when the home tunnel is down.
+**Every certificate for my internal domain comes from Let's Encrypt by DNS challenge, so nothing needs an open port. A renewal isn't finished until the service has loaded the new certificate, so one script checks what each service actually serves.**
 
-This repo documents *why* it's built the way it is. The guides in [`docs/`](docs/) cover the how, and [`configs/`](configs/) holds the sanitized configuration the host actually runs.
+The router, each hypervisor node and the backup server get a certificate for their own name. The reverse proxies hold a wildcard or a certificate of their own, and a proxy manager on the home-automation host requests its own. The names only exist inside the network, so devices open them without a warning and no private certificate authority has to be installed anywhere.
 
-Everything here is written from the live host. Domains, IP addresses, the SSH port, the WireGuard subnet and user names are placeholders (`example.net`, `example.com`, documentation-range addresses).
+```
+ each system ── adds a challenge record through the DNS provider's API ──▶ a zone that holds only
+     │                                                                     challenge records
+     │            Let's Encrypt reads the record and issues the certificate
+     ▼
+ router ········ one certificate, used by its web interface and its DNS filter
+ each node ····· its own certificate
+ backup server · its own certificate
+ reverse proxies · a wildcard, or a certificate for their own name
+ home-automation proxy manager · its own certificate
 
-## The constraint
+ after every router renewal   restart the web interface, restart the DNS filter
+ check-certs.sh               connect to each service, check chain, name and days left
+```
 
-Several of these services are used by apps, not clicked through in a browser: DNS lookups from phones, a notification app and feed-reader clients. An identity provider or login page in front of them doesn't degrade gracefully. It just breaks the client.
+## The ideas that matter
 
-So access control moved down a layer. Before a request reaches a service, the host has to decide whether the source is trusted, and it has to make the same decision in three places that can't be allowed to drift apart: the firewall, the reverse proxy, and the VPN.
+1. **The challenge runs over DNS, so no port is open.** Each system proves it controls its name by publishing a one-off record through the DNS provider's API. Let's Encrypt reads the record and issues the certificate. The systems need outbound access to Let's Encrypt and the DNS provider, and nothing connects in.
+2. **The zone exists only for challenges.** The DNS provider hosts the domain, and the zone holds challenge records plus records that lock it down, and no address records at all. A CAA record allows only Let's Encrypt, and only by DNS challenge, so nobody can get a certificate for these names without controlling the zone. Other records refuse any mail sent in the domain's name. The names resolve only inside, where the router's resolver has an override for each one. Outside, there is no address to find, and the certificates are still publicly trusted.
+3. **A token per kind of system.** The router, the nodes and the backup server share one API token. The reverse proxies share another, and the home-automation proxy manager has a third. Each can read the zone and edit DNS records in it, and nothing else. I considered a token per system within that group and delegating challenges to a second domain, and kept the shared token because of what the zone contains.
+4. **Every system renews itself.** The router runs a job once a day. The nodes and the backup server run their own daily update job. The proxies renew in the background. Nothing renews centrally and no certificate is copied between hosts. The router, the nodes and the backup server each act about a month before their certificate ends.
+5. **A renewal isn't done until the service reloads.** The router's DNS filter reads the router's certificate files when it starts and never notices a new one. So the router's certificate has two automations: restart the web interface, restart the DNS filter.
+6. **Check what is served, not what is scheduled.** `check-certs.sh` connects to every service and checks that it serves a certificate, that the chain is trusted, that the name matches and that at least two weeks are left. Each renewer here acts well before that, so a service under two weeks means one of them has stopped.
 
-## One source of truth, enforced twice
+## What's here
 
-My home connection has a dynamic IP, so a hardcoded allowlist entry is either stale within days or quietly wrong, trusting whoever the ISP hands that address to next.
-
-The VPS asks the Cloudflare API, not DNS resolvers, for the current value of an A record my home router keeps updated. A systemd timer does this every five minutes. On a change, one script updates both the nftables allowlist set and Traefik's `ipAllowList` from the same value in the same run. There is one place that decides which IP is trusted, and both enforcement points read from it.
-
-Three details make that safer than it sounds:
-
-- **The static firewall config ships with an empty allowlist.** The live value exists only at runtime, filled in by the script after every boot. "No verified current IP" is the default state, not "whatever was true the last time someone edited a file."
-- **The script verifies the live ruleset, not its own bookkeeping.** An earlier version trusted a state file. When a troubleshooting session cleared the live set, the script kept reporting success while nothing was enforced. It now checks that the address is really in the kernel's set on every run.
-- **The Cloudflare token is read-only and locked to the VPS's addresses.** Even a read-only copy would reveal the home IP, so a leaked copy is useless anywhere else. The reverse proxy's certificate token is locked to the same addresses.
-- **The record has a random name.** A guessable name such as `home.` or `vpn.` would let anyone who looks up the domain find the home IP. The script reads the record by its ID, so the name appears in no file here.
-
-Details: [firewall-and-ddns-allowlist.md](docs/firewall-and-ddns-allowlist.md).
-
-## Default deny, with a short list of ways in
-
-Input and forwarded traffic are dropped unless a rule allows them.
-
-| Path | Who can use it |
+| Path | What it is |
 |---|---|
-| SSH | The DDNS allowlist, two static fallback addresses (for when the DDNS mechanism is itself the broken part), and WireGuard clients |
-| HTTPS (Traefik) | The DDNS allowlist and WireGuard clients. The static SSH addresses cannot reach it |
-| WireGuard | Its own always-open UDP port, deliberately not dependent on the allowlist being correct |
-| DNS | WireGuard clients only |
+| [`docs/design.md`](docs/design.md) | The challenge, the zone, the tokens, how each system renews and why the router restarts its DNS filter |
+| [`docs/runbook.md`](docs/runbook.md) | Adding a system, renewing now, replacing a token, retiring a system |
+| [`docs/verification.md`](docs/verification.md) | The checks that show every service serves a good certificate |
+| [`docs/what-went-wrong.md`](docs/what-went-wrong.md) | Three mistakes I found when I compared what was served with what was configured |
+| [`files/check-certs.sh`](files/check-certs.sh) | The check as one script, run from a host that can reach every service |
 
-Traefik applies the same trust decision again, so a firewall mistake alone doesn't expose a service. WireGuard clients can reach Traefik, DNS, SSH and the internet, and nothing else: no private ranges, no client-to-client traffic, and nothing can open a new connection into the tunnel.
+## Limits
 
-## Two VPNs on purpose
+- **The check only knows its list.** A new service has to be added to the endpoints file, or nothing will look at its certificate.
+- **A router renewal restarts the DNS filter.** Every zone's DNS goes through it, so name resolution for the whole lab drops for a moment each time. Renewals come about every two months.
+- **The check needs a vantage point.** It has to run from somewhere that can reach every service. Here that is my out-of-band management desktop. The jump host can't reach the router or the backup server on those ports, and I didn't open them for a check.
+- **The infrastructure token is shared.** Revoking it stops renewals on the router, the nodes and the backup server until the new one is in place. [`docs/runbook.md`](docs/runbook.md) has the order.
 
-The simpler design would make this VPS another peer on my home VPN. I rejected it for two reasons that are really one:
+## Related
 
-- **Availability.** The home VPN ends at a residential connection. If these services depended on a route home, their uptime would be capped by my ISP and router.
-- **Blast radius.** A server that accepts traffic from the internet shouldn't have a standing path into devices that don't. Joining the two networks would undo the segmentation before anything went wrong.
+- [same-rules-every-zone](https://github.com/zacharyrichter/same-rules-every-zone): the DNS filter every zone's DNS goes through, which is why restarting it matters.
+- [backups-nobody-watches](https://github.com/zacharyrichter/backups-nobody-watches): the backup server, and why the nodes check its certificate by name.
+- [no-open-doors](https://github.com/zacharyrichter/no-open-doors): the internet-facing host, which gets its certificate by the same kind of DNS challenge.
+- [air-gap-the-keys](https://github.com/zacharyrichter/air-gap-the-keys): the management zone and the jump host inside it.
+- [expire-on-purpose](https://github.com/zacharyrichter/expire-on-purpose): the SSH host certificates, which expire every year and are renewed and checked on a schedule of their own.
 
-So this host runs its own independent WireGuard instance. It exists so that I can reach the server, and the internet through it, not so that the server can reach anything at home. The home side, with its per-device rules, and the reason I switch between the two by hand are in [narrow-tunnel](https://github.com/zacharyrichter/narrow-tunnel). The same rule shapes operations: the host holds no credentials for the home network, and its configuration is copied *out* by hand rather than pushed anywhere ([rebuild-from-config-repo.md](docs/rebuild-from-config-repo.md)).
+Everything here is sanitized: the domain is `example.net`, addresses are `10.0.x.x`, and systems are named by role.
 
-## Detection, not just prevention
-
-- A daily SHA-256 manifest of `/etc`, `/usr/bin`, `/usr/sbin` and `/boot`, with any difference sent as an alert.
-- Weekly package-checksum verification (debsums).
-- auditd with a CIS-derived rule set.
-- Every alert goes to the host's own ntfy server, so alerting doesn't depend on the home network.
-
-The integrity baseline lives on the machine it checks, so a careful root-level attacker could change both. It is there to catch drift, accidents and careless intruders, and I say so in the host doc.
-
-## What this doesn't solve
-
-IP-based trust is coarser than per-request authentication. Anyone behind my current public IP is implicitly trusted for the services that can't do application-level auth. I accepted that over breaking client compatibility, or over a VPN-only model for services meant to be reachable by lightweight clients.
-
-The VPS is also outside my Renovate-managed fleet. Containers follow moving tags and update nightly, with an alert when anything changes. That is a deliberate trade for a host that can't hold credentials to the pipeline, and it is the one place I don't pin versions.
-
-## Boot order is part of the security model
-
-AdGuard Home binds DNS only to the WireGuard interface's address, so Docker must not start until `wg-quick` has finished. Left to systemd's defaults, that was a race. It is now an explicit ordering constraint, confirmed across a reboot, and the [postmortem](docs/postmortem-cascading-dns-failure.md) traces how it surfaced.
-
-## Repo layout
-
-```
-docs/
-  system-diagram.md                      one picture of everything above
-  vps-host-hardening.md                  SSH, PAM, sysctl, audit, integrity, updates
-  firewall-and-ddns-allowlist.md         nftables ruleset and the allowlist updater
-  rebuild-from-config-repo.md            keeping a config copy, rebuilding from it
-  postmortem-cascading-dns-failure.md    five-layer root-cause analysis
-  services/                              Traefik, AdGuard Home, ntfy, FreshRSS
-configs/                                 sanitized compose files, host files, scripts
-archive/                                 retired guides, with the reason for each
-```
-
-## What this demonstrates
-
-- Designing access control around a real client constraint instead of defaulting to an identity provider.
-- Treating stale state and configuration drift as failure modes, in the self-verifying allowlist and the deliberately empty static config.
-- Systemd ordering as part of the security model.
-- Layered, independent controls (firewall, proxy, VPN separation, detection) that each assume the others can fail.
-- Honest limits: each design page says what the control does not cover.
+MIT licensed. See [`LICENSE`](LICENSE).
