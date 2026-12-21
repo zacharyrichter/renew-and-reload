@@ -3,7 +3,7 @@
 ## Add a system
 
 1. **Give it a name in the router's resolver.** The names only resolve inside, so the override comes first. Without it the system has a name nothing can look up.
-2. **Set up the ACME account on the system**, and a DNS challenge that uses the token for its kind of system. On the router that is an account, a challenge type and a certificate. On a hypervisor node or the backup server it is an account, a DNS plugin and the system's domain.
+2. **Set up the ACME account on the system**, and a DNS challenge that uses the token for its kind of system. On the router that is an account, a challenge type and a certificate. On a hypervisor node or the backup server it is an account, a DNS plugin and the system's domain. A node built from the repo gets all three from its node playbook, which also orders the first certificate ([rebuilt-not-replaced](https://github.com/zacharyrichter/rebuilt-not-replaced)).
 3. **Order the certificate.**
 4. **If another service reads the certificate files**, add an automation that restarts it and attach it to the certificate. The router's DNS filter is the example: without the restart it keeps the old certificate.
 5. **Add the service to the endpoints file** and run [`check-certs.sh`](../files/check-certs.sh) from a host that can reach it. A service that isn't in the file isn't checked.
@@ -17,7 +17,7 @@ Then run the check. A service that still shows the old end date didn't load the 
 
 ## Replace a token
 
-Each kind of system has its own token, and every one is replaced the same way. The infrastructure token is the one with the most places to update: the router's challenge type, each node's DNS plugin and the backup server's DNS plugin.
+Each kind of system has its own token, and every one is replaced the same way. The infrastructure token is the one with the most places to update: the router's challenge type, each node's DNS plugin, the backup server's DNS plugin, and the node playbook's encrypted vault, which holds the plugin settings a rebuilt node is given.
 
 1. Create the new token with the same scope as the old one: zone read and DNS edit, limited to the one zone.
 2. Put it in every place the old one is used.
